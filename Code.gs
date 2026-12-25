@@ -1,40 +1,8 @@
 const REGIONS = [
-  {
-    key: 'moosfluh',
-    name: 'Moosfluh',
-    lat: 46.395,
-    lon: 8.037,
-    elev: 2333,
-    camUrl: 'https://wtvpict.feratel.com/picture/37/4182.jpeg',
-    pageUrl: 'https://www.aletscharena.ch/webcam/webcam-moosfluh-aletschgletscher'
-  },
-  {
-    key: 'bettmeralp',
-    name: 'Bettmeralp',
-    lat: 46.389,
-    lon: 8.065,
-    elev: 1950,
-    camUrl: 'https://wtvpict.feratel.com/picture/37/4120.jpeg',
-    pageUrl: 'https://www.aletscharena.ch/webcam/webcam-bergstation-wurzenbord'
-  },
-  {
-    key: 'bettmerhorn',
-    name: 'Bettmerhorn',
-    lat: 46.404,
-    lon: 8.079,
-    elev: 2647,
-    camUrl: 'https://webcam.aletscharena.ch/live/cam2.jpg',
-    pageUrl: 'https://www.aletscharena.ch/webcam/webcam-bettmerhorn-aletschgletscher'
-  },
-  {
-    key: 'fiescheralp',
-    name: 'Fiescheralp',
-    lat: 46.418,
-    lon: 8.109,
-    elev: 2212,
-    camUrl: 'https://storage4.roundshot.com/6254422fe3dd40.86427597/fiesch-eggishorn-1920-1080.jpg',
-    pageUrl: 'https://www.aletscharena.ch/webcam/webcam-fiescheralp-kuhboden'
-  }
+  { key: 'moosfluh', name: 'Moosfluh', lat: 46.395, lon: 8.037, elev: 2333, camUrl: 'https://wtvpict.feratel.com/picture/37/4182.jpeg', pageUrl: 'https://www.aletscharena.ch/webcam/webcam-moosfluh-aletschgletscher' },
+  { key: 'bettmeralp', name: 'Bettmeralp', lat: 46.389, lon: 8.065, elev: 1950, camUrl: 'https://wtvpict.feratel.com/picture/37/4120.jpeg', pageUrl: 'https://www.aletscharena.ch/webcam/webcam-bergstation-wurzenbord' },
+  { key: 'bettmerhorn', name: 'Bettmerhorn', lat: 46.404, lon: 8.079, elev: 2647, camUrl: 'https://webcam.aletscharena.ch/live/cam2.jpg', pageUrl: 'https://www.aletscharena.ch/webcam/webcam-bettmerhorn-aletschgletscher' },
+  { key: 'fiescheralp', name: 'Fiescheralp', lat: 46.418, lon: 8.109, elev: 2212, camUrl: 'https://storage4.roundshot.com/6254422fe3dd40.86427597/fiesch-eggishorn-1920-1080.jpg', pageUrl: 'https://www.aletscharena.ch/webcam/webcam-fiescheralp-kuhboden' }
 ];
 
 function buildWeatherUrl_() {
@@ -81,8 +49,8 @@ function computeChanges_(prevRegions, currentRegions) {
 }
 
 /**
- * Optional Gemini Vision: reads the 4 live webcam JPEGs directly when GEMINI_API_KEY
- * is set in Script Properties and has available quota. Never falls back to fake labels.
+ * Reads the 4 live webcam JPEGs directly with Gemini Vision so BOTH the captions
+ * AND the weather-change alerts match what is actually visible on the cameras.
  */
 function analyzeWebcamsWithGemini_(ts) {
   const key = (PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || '').trim();
@@ -90,10 +58,11 @@ function analyzeWebcamsWithGemini_(ts) {
   try {
     const parts = [{
       text:
-        'Look at these 4 ski webcam images from Aletsch Arena in order: ' +
+        'Analyze these 4 ski webcam images from Aletsch Arena in order: ' +
         REGIONS.map((r, i) => `${i + 1}) ${r.key}`).join(', ') +
-        '. For each image, return ONLY a short JSON object keyed by moosfluh, bettmeralp, bettmerhorn, fiescheralp. ' +
-        'Each value must be a short string (max 5 words) describing what you ACTUALLY see, e.g. "Heavy fog on slope" or "Sunny, clear blue sky".'
+        '. Be brutally honest about fog/whiteout. If an image is mostly gray/whiteout with poor visibility, condition MUST be "Foggy". ' +
+        'Return ONLY a valid JSON object keyed by moosfluh, bettmeralp, bettmerhorn, fiescheralp. ' +
+        'Each value must be {"condition":"Sunny|Partly Cloudy|Cloudy|Foggy|Snow|Dark","note":"max 5 words describing what you ACTUALLY see"}.'
     }];
     for (const r of REGIONS) {
       const img = UrlFetchApp.fetch(`${r.camUrl}?t=${ts}`, { muteHttpExceptions: true });
@@ -127,7 +96,7 @@ function checkAndSendAletschReport() {
 
 function testWeatherChangeInTestChannel() {
   sendReport_(true, 'TEST_WEBHOOK_URL', {
-    moosfluh: { category: 'Foggy', gust: 32 },
+    moosfluh: { category: 'Sunny', gust: 32 },
     fiescheralp: { category: 'Sunny', gust: 38 }
   });
 }
@@ -150,21 +119,6 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
   if (res.getResponseCode() !== 200) throw new Error('Weather API error: ' + res.getResponseCode());
   const weatherList = JSON.parse(res.getContentText());
 
-  const data = REGIONS.map((r, i) => {
-    const w = Array.isArray(weatherList) ? weatherList[i] : weatherList;
-    const c = w.current;
-    const d = w.daily;
-    return {
-      ...r,
-      category: getCategory_(Number(c.weather_code), Number(c.cloud_cover)),
-      temp: Math.round(Number(c.temperature_2m) * 10) / 10,
-      feels: Math.round(Number(c.apparent_temperature) * 10) / 10,
-      gust: Math.round(Number(c.wind_gusts_10m)),
-      freezingM: Math.round(Number(c.freezing_level_height)),
-      snow: Math.round(Number(d.snowfall_sum[0]) * 10) / 10
-    };
-  });
-
   const prevDate = props.getProperty('STATE_DATE');
   const prevSlot = prevDate === todayKey ? props.getProperty('STATE_SLOT') : null;
   let prevRegions = overridePrevRegions;
@@ -178,15 +132,35 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
   else if (hour === 0 && minute >= 0 && minute <= 14) { slotName = '00:00'; isScheduledSlot = prevSlot !== '00:00'; }
   else if (hour === 14 && minute >= 0 && minute <= 14) { slotName = '14:00'; isScheduledSlot = prevSlot !== '14:00'; }
 
-  const changes = computeChanges_(prevRegions, data);
   const inSkiHours = hour >= 8 && hour <= 16;
+  const ts = Math.floor(Date.now() / 1000);
+
+  // Only call Gemini Vision when we're sending OR during ski hours (for accurate change detection)
+  const vision = (force || isScheduledSlot || inSkiHours) ? analyzeWebcamsWithGemini_(ts) : null;
+
+  const data = REGIONS.map((r, i) => {
+    const w = Array.isArray(weatherList) ? weatherList[i] : weatherList;
+    const c = w.current;
+    const d = w.daily;
+    const v = vision && vision[r.key] ? vision[r.key] : null;
+    return {
+      ...r,
+      category: (v && v.condition) ? v.condition : getCategory_(Number(c.weather_code), Number(c.cloud_cover)),
+      note: (v && v.note) ? v.note : null,
+      temp: Math.round(Number(c.temperature_2m) * 10) / 10,
+      feels: Math.round(Number(c.apparent_temperature) * 10) / 10,
+      gust: Math.round(Number(c.wind_gusts_10m)),
+      freezingM: Math.round(Number(c.freezing_level_height)),
+      snow: Math.round(Number(d.snowfall_sum[0]) * 10) / 10
+    };
+  });
+
+  const changes = computeChanges_(prevRegions, data);
   if (!force && !isScheduledSlot && !(inSkiHours && changes.length > 0)) return;
 
   const isTest = webhookPropName === 'TEST_WEBHOOK_URL';
   const main = data[0];
   const maxGust = Math.max(...data.map(r => r.gust));
-  const ts = Math.floor(Date.now() / 1000);
-  const vision = analyzeWebcamsWithGemini_(ts);
 
   const title = isTest
     ? 'Aletsch Arena (Preview)'
@@ -214,8 +188,8 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
     { widgets: summaryWidgets },
     ...data.map(r => {
       const widgets = [];
-      if (vision && vision[r.key]) {
-        widgets.push({ textParagraph: { text: `<i>${vision[r.key]}</i>` } });
+      if (r.note) {
+        widgets.push({ textParagraph: { text: `<i>${r.category} — ${r.note}</i>` } });
       }
       widgets.push({
         image: {

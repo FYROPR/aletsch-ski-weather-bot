@@ -43,7 +43,7 @@ function buildWeatherUrl_() {
   const elevs = REGIONS.map(r => r.elev).join(',');
   return (
     `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&elevation=${elevs}` +
-    '&current=temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m' +
+    '&current=temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,freezing_level_height' +
     '&daily=snowfall_sum,precipitation_probability_max&timezone=Europe%2FZurich&forecast_days=1'
   );
 }
@@ -78,6 +78,47 @@ function computeChanges_(prevRegions, currentRegions) {
     }
   }
   return lines;
+}
+
+/**
+ * Optional Gemini Vision: reads the 4 live webcam JPEGs directly when GEMINI_API_KEY
+ * is set in Script Properties and has available quota. Never falls back to fake labels.
+ */
+function analyzeWebcamsWithGemini_(ts) {
+  const key = (PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || '').trim();
+  if (!key) return null;
+  try {
+    const parts = [{
+      text:
+        'Look at these 4 ski webcam images from Aletsch Arena in order: ' +
+        REGIONS.map((r, i) => `${i + 1}) ${r.key}`).join(', ') +
+        '. For each image, return ONLY a short JSON object keyed by moosfluh, bettmeralp, bettmerhorn, fiescheralp. ' +
+        'Each value must be a short string (max 5 words) describing what you ACTUALLY see, e.g. "Heavy fog on slope" or "Sunny, clear blue sky".'
+    }];
+    for (const r of REGIONS) {
+      const img = UrlFetchApp.fetch(`${r.camUrl}?t=${ts}`, { muteHttpExceptions: true });
+      if (img.getResponseCode() !== 200) continue;
+      parts.push({ text: `${r.key}:` });
+      parts.push({ inline_data: { mime_type: 'image/jpeg', data: Utilities.base64Encode(img.getBlob().getBytes()) } });
+    }
+    const resp = UrlFetchApp.fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
+        }),
+        muteHttpExceptions: true
+      }
+    );
+    if (resp.getResponseCode() !== 200) return null;
+    const text = JSON.parse(resp.getContentText())?.candidates?.[0]?.content?.parts?.[0]?.text;
+    return text ? JSON.parse(text) : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 function checkAndSendAletschReport() {
@@ -119,6 +160,7 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
       temp: Math.round(Number(c.temperature_2m) * 10) / 10,
       feels: Math.round(Number(c.apparent_temperature) * 10) / 10,
       gust: Math.round(Number(c.wind_gusts_10m)),
+      freezingM: Math.round(Number(c.freezing_level_height)),
       snow: Math.round(Number(d.snowfall_sum[0]) * 10) / 10
     };
   });
@@ -143,9 +185,11 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
   const isTest = webhookPropName === 'TEST_WEBHOOK_URL';
   const main = data[0];
   const maxGust = Math.max(...data.map(r => r.gust));
+  const ts = Math.floor(Date.now() / 1000);
+  const vision = analyzeWebcamsWithGemini_(ts);
 
   const title = isTest
-    ? 'TEST — Aletsch Alert'
+    ? 'Aletsch Arena (Preview)'
     : changes.length > 0 && !isScheduledSlot
     ? 'Aletsch Weather Change'
     : slotName
@@ -153,31 +197,43 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
     : 'Aletsch Arena';
 
   const summaryWidgets = [
-    { textParagraph: { text: `<b>${main.temp} °C</b> (feels ${main.feels} °C) · Gusts <b>${maxGust} km/h</b> · Snow <b>${main.snow} cm</b>` } }
+    {
+      textParagraph: {
+        text: `<b>${main.temp} °C</b> (feels ${main.feels} °C) · 0 °C line <b>${main.freezingM} m</b> · Gusts <b>${maxGust} km/h</b> · Snow <b>${main.snow} cm</b>`
+      }
+    }
   ];
+  if ((slotName === '08:50' || isTest) && main.snow >= 10) {
+    summaryWidgets.push({ textParagraph: { text: `❄️ <b>Powder alert:</b> ${main.snow} cm fresh snow!` } });
+  }
   if (changes.length > 0) {
     summaryWidgets.push({ textParagraph: { text: changes.join('<br>') } });
   }
 
-  const ts = Math.floor(Date.now() / 1000);
   const sections = [
     { widgets: summaryWidgets },
-    ...data.map(r => ({
-      header: r.name,
-      widgets: [{
+    ...data.map(r => {
+      const widgets = [];
+      if (vision && vision[r.key]) {
+        widgets.push({ textParagraph: { text: `<i>${vision[r.key]}</i>` } });
+      }
+      widgets.push({
         image: {
           imageUrl: `${r.camUrl}?t=${ts}`,
           altText: r.name,
           onClick: { openLink: { url: r.pageUrl } }
         }
-      }]
-    })),
+      });
+      return { header: r.name, widgets };
+    }),
     {
       widgets: [{
         buttonList: {
           buttons: [
             { text: 'Webcams', onClick: { openLink: { url: 'https://www.aletscharena.ch/hier-jetzt/live/webcams' } } },
-            { text: 'Lift Status', onClick: { openLink: { url: 'https://www.aletscharena.ch/hier-jetzt/live/statusbericht/statusbericht-winter' } } }
+            { text: 'Lift Status', onClick: { openLink: { url: 'https://www.aletscharena.ch/hier-jetzt/live/statusbericht/statusbericht-winter' } } },
+            { text: 'Piste Map', onClick: { openLink: { url: 'https://www.aletscharena.ch/planen-buchen/winter/skifahren#c13116' } } },
+            { text: 'Avalanche', onClick: { openLink: { url: 'https://www.slf.ch/en/avalanche-bulletin-and-snow-situation.html' } } }
           ]
         }
       }]

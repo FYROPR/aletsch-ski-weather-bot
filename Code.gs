@@ -102,7 +102,7 @@ function analyzeWebcamsWithGemini_(ts) {
       parts.push({ inline_data: { mime_type: 'image/jpeg', data: Utilities.base64Encode(img.getBlob().getBytes()) } });
     }
     const resp = UrlFetchApp.fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`,
       {
         method: 'post',
         contentType: 'application/json',

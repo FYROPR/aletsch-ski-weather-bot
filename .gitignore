@@ -1,0 +1,4 @@
+webhook.url
+last_weather_state.json
+*.log
+.env

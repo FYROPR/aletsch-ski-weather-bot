@@ -126,17 +126,22 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
     try { prevRegions = JSON.parse(props.getProperty('STATE_REGIONS') || 'null'); } catch (e) { prevRegions = null; }
   }
 
+  const totalMin = hour * 60 + minute;
+  // Active window: every 30 minutes from 08:30 to 16:00 Europe/Zurich (with small trigger-jitter buffer)
+  const inWindow = totalMin >= 505 && totalMin <= 975; // 08:25 to 16:15
   let slotName = null;
   let isScheduledSlot = false;
-  if (hour === 8 && minute >= 45 && minute <= 59) { slotName = '08:50'; isScheduledSlot = prevSlot !== '08:50'; }
-  else if (hour === 0 && minute >= 0 && minute <= 14) { slotName = '00:00'; isScheduledSlot = prevSlot !== '00:00'; }
-  else if (hour === 14 && minute >= 0 && minute <= 14) { slotName = '14:00'; isScheduledSlot = prevSlot !== '14:00'; }
+  if (inWindow) {
+    const slotTotal = Math.round(totalMin / 30) * 30;
+    const clampedSlot = Math.max(510, Math.min(960, slotTotal)); // clamp to 08:30..16:00
+    const sh = String(Math.floor(clampedSlot / 60)).padStart(2, '0');
+    const sm = String(clampedSlot % 60).padStart(2, '0');
+    slotName = `${sh}:${sm}`;
+    isScheduledSlot = prevSlot !== slotName;
+  }
 
-  const inSkiHours = hour >= 8 && hour <= 16;
   const ts = Math.floor(Date.now() / 1000);
-
-  // Only call Gemini Vision when we're sending OR during ski hours (for accurate change detection)
-  const vision = (force || isScheduledSlot || inSkiHours) ? analyzeWebcamsWithGemini_(ts) : null;
+  const vision = (force || isScheduledSlot) ? analyzeWebcamsWithGemini_(ts) : null;
 
   const data = REGIONS.map((r, i) => {
     const w = Array.isArray(weatherList) ? weatherList[i] : weatherList;
@@ -156,7 +161,7 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
   });
 
   const changes = computeChanges_(prevRegions, data);
-  if (!force && !isScheduledSlot && !(inSkiHours && changes.length > 0)) return;
+  if (!force && !isScheduledSlot) return;
 
   const isTest = webhookPropName === 'TEST_WEBHOOK_URL';
   const main = data[0];
@@ -164,8 +169,6 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
 
   const title = isTest
     ? 'Aletsch Arena (Preview)'
-    : changes.length > 0 && !isScheduledSlot
-    ? 'Aletsch Weather Change'
     : slotName
     ? `Aletsch Arena (${slotName})`
     : 'Aletsch Arena';
@@ -177,7 +180,7 @@ function sendReport_(force, webhookPropName, overridePrevRegions) {
       }
     }
   ];
-  if ((slotName === '08:50' || isTest) && main.snow >= 10) {
+  if ((slotName === '08:30' || isTest) && main.snow >= 10) {
     summaryWidgets.push({ textParagraph: { text: `❄️ <b>Powder alert:</b> ${main.snow} cm fresh snow!` } });
   }
   if (changes.length > 0) {

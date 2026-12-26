@@ -11,6 +11,7 @@ function buildWeatherUrl_() {
   const elevs = REGIONS.map(r => r.elev).join(',');
   return (
     `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&elevation=${elevs}` +
+    '&models=meteoswiss_icon_seamless' +
     '&current=temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,freezing_level_height' +
     '&daily=snowfall_sum,precipitation_probability_max&timezone=Europe%2FZurich&forecast_days=1'
   );
